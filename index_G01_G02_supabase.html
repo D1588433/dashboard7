@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Supabase 生產線分析｜G01・G02 TEST3</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+:root{--navy:#17324f;--blue:#3979b9;--orange:#e58a2b;--bg:#f3f6fa;--line:#e2e8f0;--muted:#64748b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#25364a;font:15px/1.55 Arial,"Noto Sans TC",sans-serif}
+main{max-width:1250px;margin:auto;padding:26px 18px 50px}h1{margin:0;color:var(--navy);font-size:30px}h2{margin:0 0 15px;color:var(--navy);font-size:20px}
+header{display:flex;justify-content:space-between;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:20px;margin:16px 0;box-shadow:0 3px 12px #19324b0a}
+.controls{display:flex;gap:12px;align-items:end;flex-wrap:wrap}
+label{display:grid;gap:5px;color:#52647a;font-size:14px}
+select,button{font:inherit;border-radius:8px;padding:10px 13px;border:1px solid #cbd5e1;background:white;color:#25364a}
+button{background:#245d91;color:#fff;border:0;cursor:pointer;font-weight:600}
+button:disabled{opacity:.55;cursor:wait}
+.status{margin:12px 0 0;color:#315b83;overflow-wrap:anywhere}.error{color:#b42318!important}
+.muted,.hint{color:var(--muted);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.kpi{background:#edf3fa;border-radius:11px;padding:15px;text-align:center;min-height:108px}
+.kpi small{color:#52647a}.kpi strong{display:block;color:var(--navy);font-size:25px;margin-top:7px;overflow-wrap:anywhere}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.chartbox{height:330px;position:relative}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:10px 9px;text-align:center;border-bottom:1px solid var(--line)}th{background:#edf3fa;color:#304b69;white-space:nowrap}tbody tr:hover{background:#f8fafc}.best{background:#fff2df;font-weight:700}
+.pill{display:inline-block;border-radius:20px;padding:3px 9px;background:#e8f2ff;color:#205b91;font-size:12px}
+.warning{background:#fff8e9;border:1px solid #f5d79b;padding:12px;border-radius:9px;color:#805516}
+.good{color:#167647}.bad{color:#b42318}.scroll{overflow-x:auto}
+@media(max-width:800px){.two{grid-template-columns:1fr}main{padding:16px 10px 35px}h1{font-size:24px}.card{padding:15px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><h1>生產線 Cycle Time ＆ WIP 分析</h1><div class="muted">Supabase 即時讀取｜G01、G02｜第三次測試 TEST3</div></div>
+  <button id="reloadBtn">重新讀取 Supabase</button>
+</header>
+
+<section class="card">
+  <h2>① 資料連線與測試條件</h2>
+  <div class="controls">
+    <label>組別<select id="groupSelect"><option value="G01">G01</option><option value="G02">G02</option></select></label>
+    <label>測試場次<select id="roundSelect"><option value="TEST3">第三次測試（TEST3）</option></select></label>
+    <span class="pill">工作站：ST1、ST2、ST3</span>
+  </div>
+  <p id="status" class="status">正在連線 Supabase……</p>
+  <p class="muted">讀取資料表：event、station_wip、station_flow、production_run、wip_timeline。頁面只執行讀取，不會修改資料庫。</p>
+</section>
+
+<section class="card">
+  <h2>② 生產線整體結果</h2>
+  <div class="grid">
+    <div class="kpi"><small>組別／測試</small><strong id="kGroup">-</strong></div>
+    <div class="kpi"><small>完成成品數（終點站）</small><strong id="kOutput">-</strong></div>
+    <div class="kpi"><small>實際總生產時間</small><strong id="kElapsed">-</strong></div>
+    <div class="kpi"><small>瓶頸工作站</small><strong id="kBottleneck">-</strong></div>
+    <div class="kpi"><small>整線 CT①</small><strong id="kCT1">-</strong></div>
+    <div class="kpi"><small>整線 CT②</small><strong id="kCT2">-</strong></div>
+    <div class="kpi"><small>產出率</small><strong id="kRate">-</strong></div>
+    <div class="kpi"><small>平均緩衝 WIP</small><strong id="kWip">-</strong></div>
+  </div>
+  <p class="hint">CT①採「首件至末件完成的平均產出間隔」；CT②採「實際總生產時間 ÷ 成品數」。產出率＝成品數 ÷ 實際總生產時間 × 3600。若只有一件成品，CT①無法計算。</p>
+</section>
+
+<section class="card">
+  <h2>③ 各工作站加工時間與瓶頸</h2>
+  <div class="scroll">
+    <table><thead><tr><th>工作站</th><th>加工次數</th><th>總加工時間（秒）</th><th>平均加工時間（秒）</th><th>加工時間設定</th><th>判定</th></tr></thead>
+    <tbody id="stationBody"><tr><td colspan="6">等待資料</td></tr></tbody></table>
+  </div>
+  <div class="chartbox"><canvas id="stationChart"></canvas></div>
+</section>
+
+<section class="card">
+  <h2>④ 生產線 WIP 變化（依 TA5 Timeline）</h2>
+  <p class="muted">圖表以各 buffer 的 wip_after 重建在製品變化；若資料沒有完整初始狀態，會以第一筆事件的 wip_after − delta_wip 推估起始值。</p>
+  <div class="chartbox"><canvas id="wipChart"></canvas></div>
+  <div class="scroll">
+    <table><thead><tr><th>時間</th><th>Buffer</th><th>上游 → 下游</th><th>事件類型</th><th>WIP 變化</th><th>變化後 WIP</th></tr></thead>
+    <tbody id="wipBody"><tr><td colspan="6">等待資料</td></tr></tbody></table>
+  </div>
+  <p id="wipSummary" class="hint"></p>
+</section>
+
+<section class="card">
+  <h2>⑤ 與 solution.png 參考答案比對</h2>
+  <p class="muted">下列參考值抄錄自作業提供的 solution.png。網頁會將資料庫重新計算值與參考值並列；公式定義若與老師原始計算方式不同，數值可能有差異。</p>
+  <div class="scroll">
+    <table><thead><tr><th>指標</th><th>本頁依資料庫計算</th><th>solution.png 參考值</th><th>差異</th></tr></thead>
+    <tbody id="compareBody"><tr><td colspan="4">等待資料</td></tr></tbody></table>
+  </div>
+</section>
+
+<section class="card">
+  <h2>⑥ 本次分析說明</h2>
+  <div id="analysisText" class="muted">讀取資料後顯示。</div>
+</section>
+</main>
+
+<script>
+// Supabase 前端設定：Publishable Key 可公開；資料讀取權限仍由 RLS 控制。
+const SUPABASE_URL = "https://dnbngzuwaltmkalfyydk.supabase.co";
+const SUPABASE_KEY = "sb_publishable_DeHuWKMzk_smJiNPn4XJfw_-q0MiP-s";
+const TABLES = {
+  ta1_events: "event",
+  ta2_station_wip: "station_wip",
+  ta3_station_flow: "station_flow",
+  ta4_production_run: "production_run",
+  ta5_wip_timeline: "wip_timeline"
+};
+const REFERENCE = {
+  G01: {output:7, elapsed:148.76, ct1:17.46, ct2:21.25, rate:206.19, bottleneck:"ST02", bottleneckCT:11.53, avgWip:0.89},
+  G02: {output:7, elapsed:210.11, ct1:27.18, ct2:30.02, rate:132.47, bottleneck:"ST02", bottleneckCT:21.06, avgWip:1.29}
+};
+const EXPECTED_PROCESS = {ST1:10, ST2:10, ST3:10}; // G02 的 ST2 另行指定為 20 秒
+const $ = id => document.getElementById(id);
+let snapshot = null, stationChart = null, wipChart = null;
+
+function norm(v){ return String(v ?? "").trim().toUpperCase(); }
+function groupOf(v){ return norm(v).match(/^G\d+(?=-|$)/)?.[0] || ""; }
+function roundOf(v){
+  const s=norm(v), m=s.match(/^(?:G\d+-T|TEST)(\d+)(?:-|$)/);
+  return m ? "TEST"+Number(m[1]) : (/(?:^|-)OFFICIAL$|^FORMAL$/.test(s) ? "FORMAL" : "");
+}
+function explicit(r){
+  const codes=[r.flow_key,r.run_code,r.run_id,r.group_id];
+  const group=groupOf(r.base_group_id)||codes.map(groupOf).find(Boolean)||"";
+  const round=codes.map(roundOf).find(Boolean)||roundOf(r.round)||roundOf(r.product_id)||(norm(r.product_id).startsWith("TEST")?"TEST1":"");
+  return {group,round};
+}
+function buildCatalog(data){
+  const runs=new Map();
+  for(const [key,rows] of Object.entries(data)){
+    if(key!=="ta1_events" && key!=="ta4_production_run") continue;
+    for(const r of rows){
+      const a=explicit(r);
+      const id=norm(r.run_uuid||r.run_id||(key==="ta4_production_run"?r.id:""));
+      if(!a.round && key==="ta1_events" && r.product_id) a.round="FORMAL";
+      if(id && !groupOf(id)){
+        const old=runs.get(id)||{};
+        runs.set(id,{group:a.group||old.group,round:a.round||old.round});
+      }
+    }
+  }
+  const identify=(r,key)=>{
+    const a=explicit(r);
+    const id=norm(r.run_uuid||r.run_id||(key==="ta4_production_run"?r.id:""));
+    const linked=runs.get(id)||{};
+    return {group:a.group||linked.group||"",round:a.round||linked.round||(key==="ta1_events"&&r.product_id?"FORMAL":"")};
+  };
+  const pairs=new Map();
+  for(const [key,rows] of Object.entries(data)) for(const r of rows){
+    const a=identify(r,key);
+    if(a.group&&a.round) pairs.set(a.group+"|"+a.round,a);
+  }
+  return {identify,pairs:[...pairs.values()]};
+}
+async function readTable(table){
+  const rows=[]; const pageSize=1000;
+  for(let page=0;page<10000;page++){
+    const q=new URLSearchParams({select:"*",order:table==="production_run"?"created_at.asc,id.asc":"id.asc",limit:String(pageSize),offset:String(rows.length)});
+    const res=await fetch(`${SUPABASE_URL}/rest/v1/${table}?${q}`,{
+      headers:{apikey:SUPABASE_KEY,Authorization:`Bearer ${SUPABASE_KEY}`,Prefer:"count=exact"},
+      signal:AbortSignal.timeout(30000)
+    });
+    if(!res.ok) throw new Error(`${table} HTTP ${res.status}: ${await res.text()}`);
+    const batch=await res.json();
+    if(!Array.isArray(batch)) throw new Error(`${table} 回傳內容不是陣列`);
+    rows.push(...batch);
+    const total=(res.headers.get("content-range")||"").split("/")[1];
+    if(!batch.length||(total&&total!=="*"&&rows.length>=Number(total))) return rows;
+  }
+  throw new Error(`${table} 分頁超過上限`);
+}
+async function loadAll(){
+  $("reloadBtn").disabled=true; $("status").className="status"; $("status").textContent="正在讀取五張 Supabase 資料表……";
+  try{
+    const entries=await Promise.all(Object.entries(TABLES).map(async([k,t])=>[k,await readTable(t)]));
+    const data=Object.fromEntries(entries);
+    const catalog=buildCatalog(data);
+    snapshot={data,...catalog};
+    $("status").textContent="連線成功。"+Object.entries(data).map(([k,v])=>`${TABLES[k]} ${v.length} 筆`).join("｜");
+    renderSelected();
+  }catch(e){
+    $("status").className="status error"; $("status").textContent="讀取失敗："+e.message;
+    console.error(e);
+  }finally{$("reloadBtn").disabled=false;}
+}
+function selectedData(group,round){
+  const data={};
+  for(const [key,rows] of Object.entries(snapshot.data)){
+    data[key]=rows.filter(r=>{
+      const a=snapshot.identify(r,key);
+      return a.group===group && a.round===round;
+    });
+  }
+  // TA2/TA3 可能是組別共用設定列，未帶場次時納入該組設定，不把它當成 run 專屬事件。
+  for(const key of ["ta2_station_wip","ta3_station_flow"]){
+    const shared=snapshot.data[key].filter(r=>{
+      const a=snapshot.identify(r,key);
+      return a.group===group && !a.round && !r.run_uuid && (!r.run_id || groupOf(r.run_id));
+    });
+    const ids=new Set(data[key].map(r=>String(r.id)));
+    data[key].push(...shared.filter(r=>!ids.has(String(r.id))));
+  }
+  return data;
+}
+function durationSec(r){
+  const a=Date.parse(r.start_time),b=Date.parse(r.finish_time);
+  return Number.isFinite(a)&&Number.isFinite(b)&&b>=a?(b-a)/1000:null;
+}
+function unique(a){return [...new Set(a.filter(x=>x!==null&&x!==undefined&&String(x)!==""))];}
+function stationSort(a,b){return a.localeCompare(b,undefined,{numeric:true});}
+function timeLabel(v){const d=new Date(v);return Number.isNaN(d.getTime())?String(v):d.toLocaleTimeString("zh-TW",{hour12:false});}
+
+function analyze(group,round){
+  const d=selectedData(group,round);
+  const events=d.ta1_events.filter(r=>norm(r.status)==="COMPLETED"&&durationSec(r)!==null);
+  const flow=d.ta3_station_flow;
+  let stations=unique(flow.map(r=>r.station_id)).filter(s=>/^ST\d+$/i.test(String(s)));
+  if(!stations.length) stations=unique(events.map(r=>r.station_id)).sort(stationSort);
+  stations=stations.sort(stationSort);
+  const endCandidates=flow.filter(r=>!r.next_station_id).map(r=>r.station_id);
+  const endStation=endCandidates.length?endCandidates[endCandidates.length-1]:(stations[stations.length-1]||"");
+  const stationMap={};
+  for(const s of stations) stationMap[s]={count:0,total:0,values:[]};
+  for(const e of events){
+    const s=String(e.station_id);
+    if(!stationMap[s]) stationMap[s]={count:0,total:0,values:[]};
+    const sec=durationSec(e); if(sec===null)continue;
+    stationMap[s].count++;stationMap[s].total+=sec;stationMap[s].values.push(sec);
+  }
+  const stationResults=Object.entries(stationMap).map(([station,x])=>({
+    station,count:x.count,total:x.total,average:x.count?x.total/x.count:null
+  })).sort((a,b)=>(b.average??-1)-(a.average??-1));
+  const bottleneck=stationResults.filter(x=>x.average!==null).sort((a,b)=>b.average-a.average)[0]||null;
+
+  const startTimes=events.map(r=>Date.parse(r.start_time)).filter(Number.isFinite);
+  const finishTimes=events.map(r=>Date.parse(r.finish_time)).filter(Number.isFinite);
+  const firstStart=startTimes.length?Math.min(...startTimes):null;
+  const lastFinish=finishTimes.length?Math.max(...finishTimes):null;
+  const elapsed=firstStart!==null&&lastFinish!==null&&lastFinish>=firstStart?(lastFinish-firstStart)/1000:null;
+
+  const finalEvents=events.filter(r=>String(r.station_id)===String(endStation));
+  const products=unique(finalEvents.map(r=>r.product_id));
+  const output=products.length || finalEvents.length;
+  const outputFinish=finalEvents.map(r=>Date.parse(r.finish_time)).filter(Number.isFinite).sort((a,b)=>a-b);
+  const ct1=outputFinish.length>=2?(outputFinish[outputFinish.length-1]-outputFinish[0])/1000/(outputFinish.length-1):null;
+  const ct2=elapsed!==null&&output>0?elapsed/output:null;
+  const rate=elapsed!==null&&elapsed>0?output/elapsed*3600:null;
+
+  const timeline=d.ta5_wip_timeline.filter(r=>r.event_time).sort((a,b)=>Date.parse(a.event_time)-Date.parse(b.event_time));
+  const wip=buildWipSeries(timeline);
+  return {events,stations,stationResults,bottleneck,endStation,output,elapsed,ct1,ct2,rate,timeline,wip,flow,stationWip:d.ta2_station_wip,group,round};
+}
+function buildWipSeries(rows){
+  const byBuffer=new Map();
+  for(const r of rows){
+    const key=String(r.buffer_id||r.station_id||"未分類");
+    if(!byBuffer.has(key))byBuffer.set(key,[]);
+    byBuffer.get(key).push(r);
+  }
+  const changes=[];
+  for(const [buffer,items] of byBuffer){
+    items.sort((a,b)=>Date.parse(a.event_time)-Date.parse(b.event_time));
+    const first=items[0];
+    let state=Number.isFinite(Number(first.wip_after))?Number(first.wip_after)-(Number(first.delta_wip)||0):0;
+    for(const r of items){
+      const delta=Number(r.delta_wip)||0;
+      if(r.wip_after!==null&&r.wip_after!==undefined&&Number.isFinite(Number(r.wip_after))) state=Number(r.wip_after);
+      else state+=delta;
+      changes.push({time:Date.parse(r.event_time),label:r.event_time,buffer,from:r.from_station,to:r.to_station,type:r.event_type,delta,after:state});
+    }
+  }
+  changes.sort((a,b)=>a.time-b.time);
+  if(!changes.length)return {changes,avg:null,totalEnd:null};
+  const buffers=[...new Set(changes.map(x=>x.buffer))];
+  const state={};
+  for(const b of buffers){
+    const first=changes.find(x=>x.buffer===b);
+    const original=byBuffer.get(b)?.[0];
+    state[b]=original&&Number.isFinite(Number(original.wip_after))?Number(original.wip_after)-(Number(original.delta_wip)||0):0;
+  }
+  let prev=changes[0].time,area=0;
+  for(const c of changes){
+    const dt=Math.max(0,(c.time-prev)/1000);
+    area+=buffers.reduce((s,b)=>s+(state[b]||0),0)*dt;
+    state[c.buffer]=c.after;prev=c.time;
+  }
+  const span=(changes[changes.length-1].time-changes[0].time)/1000;
+  const avg=span>0?area/span:buffers.reduce((s,b)=>s+(state[b]||0),0);
+  const totalEnd=buffers.reduce((s,b)=>s+(state[b]||0),0);
+  return {changes,avg,totalEnd};
+}
+function fmt(v,n=2){return v===null||v===undefined||!Number.isFinite(v)?"—":v.toFixed(n);}
+function renderSelected(){
+  if(!snapshot)return;
+  const group=$("groupSelect").value,round=$("roundSelect").value;
+  const result=analyze(group,round);
+  renderKPIs(result);renderStations(result);renderWip(result);renderCompare(result);renderNarrative(result);
+}
+function renderKPIs(r){
+  $("kGroup").textContent=`${r.group} / ${r.round}`;
+  $("kOutput").textContent=r.output?`${r.output} 件`:"—";
+  $("kElapsed").textContent=r.elapsed===null?"—":`${fmt(r.elapsed)} 秒`;
+  $("kBottleneck").textContent=r.bottleneck?r.bottleneck.station:"—";
+  $("kCT1").textContent=r.ct1===null?"—":`${fmt(r.ct1)} 秒`;
+  $("kCT2").textContent=r.ct2===null?"—":`${fmt(r.ct2)} 秒`;
+  $("kRate").textContent=r.rate===null?"—":`${fmt(r.rate)} 件／小時`;
+  $("kWip").textContent=r.wip.avg===null?"—":`${fmt(r.wip.avg)} 件`;
+}
+function renderStations(r){
+  const body=$("stationBody");body.replaceChildren();
+  if(!r.stationResults.length){body.innerHTML='<tr><td colspan="6">找不到此組別／場次的加工事件。請檢查 run_id、group_id、場次識別欄位及 RLS。</td></tr>';}
+  r.stationResults.forEach(x=>{
+    const expected=(r.group==="G02"&&String(x.station).toUpperCase()==="ST2")?20:10;
+    const tr=document.createElement("tr");
+    if(r.bottleneck&&x.station===r.bottleneck.station)tr.className="best";
+    const vals=[x.station,x.count,fmt(x.total),fmt(x.average),`${expected} 秒`];
+    vals.forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
+    const td=document.createElement("td");td.textContent=r.bottleneck&&x.station===r.bottleneck.station?"瓶頸／平均時間最長":"—";tr.appendChild(td);body.appendChild(tr);
+  });
+  if(stationChart)stationChart.destroy();
+  stationChart=new Chart($("stationChart"),{type:"bar",data:{labels:r.stationResults.map(x=>x.station),datasets:[{label:"平均加工時間（秒）",data:r.stationResults.map(x=>x.average),backgroundColor:r.stationResults.map(x=>r.bottleneck&&x.station===r.bottleneck.station?"#e58a2b":"#3979b9"),borderRadius:6}]},options:{responsive:true,maintainAspectRatio:false,scales:{y:{beginAtZero:true}},plugins:{tooltip:{callbacks:{label:c=>`${fmt(c.parsed.y)} 秒`}}}}});
+}
+function renderWip(r){
+  const body=$("wipBody");body.replaceChildren();
+  const changes=r.wip.changes;
+  if(!changes.length)body.innerHTML='<tr><td colspan="6">這個場次沒有可用的 TA5 WIP Timeline 紀錄。</td></tr>';
+  changes.forEach(c=>{
+    const tr=document.createElement("tr");
+    [timeLabel(c.label),c.buffer,`${c.from||"—"} → ${c.to||"—"}`,c.type||"—",`${c.delta>0?"+":""}${fmt(c.delta,0)}`,fmt(c.after,0)].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
+    body.appendChild(tr);
+  });
+  if(wipChart)wipChart.destroy();
+  const labels=unique(changes.map(c=>c.label)).sort((a,b)=>Date.parse(a)-Date.parse(b));
+  const buffers=unique(changes.map(c=>c.buffer));
+  const datasets=buffers.map((b,i)=>{
+    const map=new Map(changes.filter(c=>c.buffer===b).map(c=>[c.label,c.after]));
+    let last=0;
+    return {label:b,data:labels.map(t=>{if(map.has(t))last=map.get(t);return last;}),stepped:true,fill:false,borderWidth:2};
+  });
+  wipChart=new Chart($("wipChart"),{type:"line",data:{labels:labels.map(timeLabel),datasets},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},scales:{y:{beginAtZero:true,title:{display:true,text:"WIP 件數"}},x:{title:{display:true,text:"事件時間"}}}}});
+  $("wipSummary").textContent=changes.length?`共 ${changes.length} 筆 WIP 事件、${buffers.length} 個 buffer；最後推估緩衝 WIP 合計 ${fmt(r.wip.totalEnd,0)} 件，時間加權平均緩衝 WIP ${fmt(r.wip.avg)} 件。`: "沒有 WIP 事件，無法計算平均緩衝 WIP。";
+}
+function renderCompare(r){
+  const ref=REFERENCE[r.group],body=$("compareBody");body.replaceChildren();
+  if(!ref){body.innerHTML='<tr><td colspan="4">沒有此組別的參考答案。</td></tr>';return;}
+  const actual=[
+    ["成品數",r.output,"件",ref.output],
+    ["實際總生產時間",r.elapsed,"秒",ref.elapsed],
+    ["整線 CT①",r.ct1,"秒／件",ref.ct1],
+    ["整線 CT②",r.ct2,"秒／件",ref.ct2],
+    ["產出率",r.rate,"件／小時",ref.rate],
+    ["瓶頸工作站平均加工時間",r.bottleneck?.average??null,"秒",ref.bottleneckCT],
+    ["平均緩衝 WIP",r.wip.avg,"件",ref.avgWip]
+  ];
+  actual.forEach(([name,val,unit,target])=>{
+    const tr=document.createElement("tr");
+    const diff=val===null||val===undefined?"—":fmt(val-target);
+    [name,val===null||val===undefined?"—":`${fmt(val)} ${unit}`,`${fmt(target)} ${unit}`,diff].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
+    body.appendChild(tr);
+  });
+}
+function renderNarrative(r){
+  const expected=r.group==="G02"?"G02 的設定為 ST1=10 秒、ST2=20 秒、ST3=10 秒。":"G01 的設定為 ST1=ST2=ST3=10 秒。";
+  const b=r.bottleneck?`依資料庫實際事件平均加工時間，最長工作站為 ${r.bottleneck.station}（${fmt(r.bottleneck.average)} 秒）。`:"目前沒有足夠的 TA1 完工紀錄判定瓶頸。";
+  const w=r.wip.avg===null?"尚無 TA5 資料可確認 WIP 變化。":`TA5 重建的平均緩衝 WIP 為 ${fmt(r.wip.avg)} 件，最後緩衝 WIP 合計 ${fmt(r.wip.totalEnd,0)} 件。`;
+  $("analysisText").textContent=`${expected} ${b} ${w} 本頁以資料庫中的完工事件及 WIP Timeline 為準；若與參考答案不同，請優先檢查是否篩選到正確的第三次測試，以及 run_uuid／run_id 是否對應同一個 production run。`;
+}
+$("groupSelect").addEventListener("change",renderSelected);
+$("roundSelect").addEventListener("change",renderSelected);
+$("reloadBtn").addEventListener("click",loadAll);
+document.addEventListener("DOMContentLoaded",loadAll);
+</script>
+</body>
+</html>
